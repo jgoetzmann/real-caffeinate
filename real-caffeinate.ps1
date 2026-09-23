@@ -11,7 +11,8 @@ function Invoke-RealCaffeinate {
     $p = if ('Caff.Power' -as [type]) { 'Caff.Power' -as [type] }
          else { Add-Type -MemberDefinition $sig -Name Power -Namespace Caff -PassThru }
 
-    $KEEP_AWAKE = [uint32]2147483648 -bor 0x00000001 -bor 0x00000002  # CONTINUOUS | SYSTEM | DISPLAY
+    # No ES_DISPLAY_REQUIRED: the screen still turns off on its normal timeout.
+    $KEEP_AWAKE = [uint32]2147483648 -bor 0x00000001                  # CONTINUOUS | SYSTEM
     $RELEASE    = [uint32]2147483648                                  # CONTINUOUS
 
     # A second instance would read the first one's "Do nothing" as the original value and

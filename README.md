@@ -28,7 +28,7 @@ Or just paste the function from [`real-caffeinate.zsh`](real-caffeinate.zsh) int
 | | |
 |---|---|
 | `sudo pmset -a disablesleep 1` | stops system sleep at the power-manager level, lid close included |
-| `caffeinate -dimsu` | holds display, idle, disk, and system assertions, and marks you active |
+| `caffeinate -ims` | holds idle, disk, and system assertions — the display still sleeps on its normal timer |
 | `always { ... }` | restores `disablesleep 0` on Ctrl-C, on error, and on normal exit |
 
 The `sudo` is for `pmset` only, and it runs up front — so you get the password prompt
@@ -78,7 +78,7 @@ Or just paste the function from [`real-caffeinate.ps1`](real-caffeinate.ps1) int
 
 | | |
 |---|---|
-| `SetThreadExecutionState` | holds system and display awake (`ES_CONTINUOUS \| ES_SYSTEM_REQUIRED \| ES_DISPLAY_REQUIRED`) |
+| `SetThreadExecutionState` | holds the system awake (`ES_CONTINUOUS \| ES_SYSTEM_REQUIRED`) — the display still turns off on its normal timer |
 | `powercfg /setacvalueindex ... LIDACTION 0` | lid close does nothing, on AC and battery |
 | `try { ... } finally { ... }` | restores the original lid action on Ctrl-C, on error, and on normal exit |
 | hidden watchdog process | restores it if the shell dies without running `finally` — window closed, process killed |
