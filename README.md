@@ -4,7 +4,8 @@
 clamshell sleep is decided by the power manager, not by the assertions `caffeinate` holds.
 
 `real-caffeinate` flips the power-manager setting too, so the machine really stays up,
-then puts it back the way it was when you're done.
+then puts it back the way it was when you're done. There's a Windows version as well —
+see [Windows](#windows).
 
 ```zsh
 real-caffeinate           # stay awake until Ctrl-C
@@ -47,6 +48,54 @@ immediately rather than an hour later when the function is trying to clean up.
   with `sudo pmset -a disablesleep 0`.
 - **`-s` needs AC power.** On battery, macOS ignores the system-sleep assertion. The `pmset`
   change still applies, so the lid-close case works either way — but expect a flat battery.
+
+## Windows
+
+Same problem, same fix. `SetThreadExecutionState` keeps Windows awake, but closing the lid
+still sleeps, because that's the power plan's *lid close action*. `real-caffeinate.ps1` sets
+that action to "Do nothing" for the run and puts it back afterwards.
+
+```powershell
+real-caffeinate           # stay awake until Ctrl-C
+real-caffeinate -t 3600   # stay awake for an hour
+```
+
+### Install
+
+```powershell
+git clone https://github.com/jgoetzmann/real-caffeinate.git $HOME\.real-caffeinate
+if (-not (Test-Path $PROFILE)) { New-Item -ItemType File -Force $PROFILE }
+Add-Content $PROFILE '. $HOME\.real-caffeinate\real-caffeinate.ps1'
+. $PROFILE
+```
+
+If PowerShell says running scripts is disabled, allow local scripts first:
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
+Or just paste the function from [`real-caffeinate.ps1`](real-caffeinate.ps1) into your `$PROFILE`.
+
+### What it does
+
+| | |
+|---|---|
+| `SetThreadExecutionState` | holds system and display awake (`ES_CONTINUOUS \| ES_SYSTEM_REQUIRED \| ES_DISPLAY_REQUIRED`) |
+| `powercfg /setacvalueindex ... LIDACTION 0` | lid close does nothing, on AC and battery |
+| `try { ... } finally { ... }` | restores the original lid action on Ctrl-C, on error, and on normal exit |
+| hidden watchdog process | restores it if the shell dies without running `finally` — window closed, process killed |
+
+No admin needed: the lid action lives in your power plan, which your user can edit.
+
+### Caveats
+
+- **The lid setting is hidden on a lot of laptops.** `powercfg /query` silently leaves it
+  out, so the script reads it with `/qh`. If it can't read the current value, it won't touch
+  it — you stay awake, but lid close still sleeps.
+- **One at a time.** A second instance would read the first one's "Do nothing" as the
+  original and restore that, so it refuses to start while another is running.
+- **If both the shell and the watchdog die** (power loss, crash), lid close stays disabled.
+  Check with `powercfg /qh SCHEME_CURRENT SUB_BUTTONS LIDACTION` and fix it with
+  `powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setactive SCHEME_CURRENT`
+  (1 = Sleep).
 
 ## License
 
