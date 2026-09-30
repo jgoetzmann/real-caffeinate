@@ -23,50 +23,93 @@ function Invoke-RealCaffeinate {
         return
     }
 
-    # Lid close action. It's a hidden setting on many laptops, so `powercfg /query` leaves it
-    # out entirely -- `/qh` includes hidden settings.
-    $sub = '4f971e89-eebd-4455-a8de-9e59040e7347'
-    $set = '5ca83367-6e45-459f-a27b-476b1d01c936'
-    $scheme = [regex]::Match((powercfg /getactivescheme), '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}').Value
-    $q  = (powercfg /qh $scheme $sub $set) -join "`n"
-    $ac = if ($q -match 'Current AC[^:]*:\s*(0x[0-9a-f]+)') { $Matches[1] }
-    $dc = if ($q -match 'Current DC[^:]*:\s*(0x[0-9a-f]+)') { $Matches[1] }
+    # Power-plan settings held at 0 for the run. SetThreadExecutionState alone isn't enough:
+    # lid close ignores it, and vendor power utilities can let an idle sleep through anyway --
+    # after which "hibernate after" turns a short nap into a full hibernate.
+    $settings = @(
+        @{ Name = 'lid close';       Sub = '4f971e89-eebd-4455-a8de-9e59040e7347'; Set = '5ca83367-6e45-459f-a27b-476b1d01c936' }  # LIDACTION -> Do nothing
+        @{ Name = 'sleep after';     Sub = '238c9fa8-0aad-41ed-83f4-97be242c8f20'; Set = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da' }  # STANDBYIDLE -> Never
+        @{ Name = 'hibernate after'; Sub = '238c9fa8-0aad-41ed-83f4-97be242c8f20'; Set = '9d7815a6-7ee4-497e-8888-515a05f02364' }  # HIBERNATEIDLE -> Never
+    )
 
-    $restore  = "powercfg /setacvalueindex $scheme $sub $set $ac; powercfg /setdcvalueindex $scheme $sub $set $dc; powercfg /setactive $scheme"
-    $lid      = $false
+    # Lid close is a hidden setting on many laptops, so `powercfg /query` leaves it out
+    # entirely -- `/qh` includes hidden settings.
+    $scheme = [regex]::Match((powercfg /getactivescheme), '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}').Value
+    foreach ($s in $settings) {
+        $q = (powercfg /qh $scheme $s.Sub $s.Set) -join "`n"
+        $s.AC  = if ($q -match 'Current AC[^:]*:\s*(0x[0-9a-f]+)') { $Matches[1] }
+        $s.DC  = if ($q -match 'Current DC[^:]*:\s*(0x[0-9a-f]+)') { $Matches[1] }
+        $s.Key = "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$scheme\$($s.Sub)\$($s.Set)"
+    }
+
+    # Only touch a setting if we know what to put back.
+    $held    = @($settings | Where-Object { $scheme -and $_.AC -and $_.DC })
+    $skipped = @($settings | Where-Object { $held -notcontains $_ } | ForEach-Object { $_.Name })
+
+    $restore = (@($held | ForEach-Object {
+        "powercfg /setacvalueindex $scheme $($_.Sub) $($_.Set) $($_.AC); powercfg /setdcvalueindex $scheme $($_.Sub) $($_.Set) $($_.DC)"
+    }) + "powercfg /setactive $scheme") -join '; '
+
+    $apply = {
+        $ok = $true
+        foreach ($s in $held) {
+            powercfg /setacvalueindex $scheme $s.Sub $s.Set 0 | Out-Null; $ok = $ok -and $LASTEXITCODE -eq 0
+            powercfg /setdcvalueindex $scheme $s.Sub $s.Set 0 | Out-Null; $ok = $ok -and $LASTEXITCODE -eq 0
+        }
+        powercfg /setactive $scheme | Out-Null
+        $ok
+    }
+
+    # Reads the plan straight from the registry, so polling doesn't spawn a powercfg each time.
+    $drifted = {
+        foreach ($s in $held) {
+            $v = Get-ItemProperty $s.Key -ErrorAction SilentlyContinue
+            if (-not $v -or $v.ACSettingIndex -ne 0 -or $v.DCSettingIndex -ne 0) { return $true }
+        }
+        $false
+    }
+
     $watchdog = $null
 
     Set-Content -Path $lock -Value $PID
     try {
-        # Only touch the lid setting if we know what to put back.
-        if ($scheme -and $ac -and $dc) {
-            powercfg /setacvalueindex $scheme $sub $set 0
-            $ok = $LASTEXITCODE -eq 0
-            powercfg /setdcvalueindex $scheme $sub $set 0
-            $ok = $ok -and $LASTEXITCODE -eq 0
-            powercfg /setactive $scheme
-            $lid = $true
+        $ok = $false
+        if ($held) {
+            $ok = & $apply
 
-            # Restores the lid setting if this shell dies without running `finally`
+            # Restores the plan if this shell dies without running `finally`
             # (window closed, process killed).
             $wd  = "Wait-Process -Id $PID -ErrorAction SilentlyContinue; $restore; Remove-Item '$lock' -ErrorAction SilentlyContinue"
             $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wd))
             $watchdog = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', $enc
         }
 
-        if ($lid -and $ok) {
+        if ($ok -and -not $skipped) {
             Write-Host "$coffee Sleep fully disabled (lid-close too). Press Ctrl-C to stop."
         } else {
-            Write-Host "$grimace Couldn't change the lid-close action - awake, but lid close will still sleep. Press Ctrl-C to stop."
+            Write-Host "$grimace Awake, but couldn't change: $(if ($skipped) { $skipped -join ', ' } else { 'some power-plan settings' }). Press Ctrl-C to stop."
         }
 
         [void]$p::SetThreadExecutionState($KEEP_AWAKE)
-        if ($Seconds -gt 0) { Start-Sleep -Seconds $Seconds }
-        else { while ($true) { Start-Sleep -Seconds 1 } }
+        $end  = if ($Seconds -gt 0) { (Get-Date).AddSeconds($Seconds) }
+        $tick = 0
+        while (-not $end -or (Get-Date) -lt $end) {
+            Start-Sleep -Seconds 1
+
+            # Vendor power utilities (Acer Quick Access, for one) re-apply the power plan every
+            # few minutes, undoing the settings above -- so check every 5 s and put them back.
+            $tick++
+            if ($tick % 5) { continue }
+            [void]$p::SetThreadExecutionState($KEEP_AWAKE)
+            if ($held -and (& $drifted)) {
+                [void](& $apply)
+                Write-Host "$grimace $(Get-Date -Format HH:mm:ss) Something changed the power plan - put it back."
+            }
+        }
     }
     finally {
         [void]$p::SetThreadExecutionState($RELEASE)
-        if ($lid) { Invoke-Expression $restore }
+        if ($held) { Invoke-Expression $restore }
         if ($watchdog) { Stop-Process -Id $watchdog.Id -ErrorAction SilentlyContinue }
         Remove-Item $lock -ErrorAction SilentlyContinue
         Write-Host "$sleepy Sleep re-enabled."
