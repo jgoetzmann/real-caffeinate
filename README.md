@@ -54,7 +54,8 @@ immediately rather than an hour later when the function is trying to clean up.
 Same problem, same fix. `SetThreadExecutionState` keeps Windows awake, but closing the lid
 still sleeps, because that's the power plan's *lid close action*. `real-caffeinate.ps1` sets
 that action to "Do nothing" for the run and puts it back afterwards. It also turns off the plan's
-sleep and hibernate timers, and puts all three back if something else changes them mid-run.
+sleep and hibernate timers, makes the sleep button (Fn+F4 on a lot of laptops) just turn off the
+screen, and puts them all back if something else changes them mid-run.
 
 ```powershell
 real-caffeinate           # stay awake until Ctrl-C
@@ -81,6 +82,7 @@ Or just paste the function from [`real-caffeinate.ps1`](real-caffeinate.ps1) int
 |---|---|
 | `SetThreadExecutionState` | holds the system awake (`ES_CONTINUOUS \| ES_SYSTEM_REQUIRED`) — the display still turns off on its normal timer |
 | `powercfg /setacvalueindex ... LIDACTION 0` | lid close does nothing, on AC and battery |
+| `... SBUTTONACTION 4` | the sleep button turns off the display instead of sleeping |
 | `... STANDBYIDLE 0`, `... HIBERNATEIDLE 0` | idle sleep and "hibernate after" set to never, in case something lets a sleep through anyway |
 | re-check every 5 s | re-asserts `SetThreadExecutionState` and puts the plan settings back if they changed. It reads them from the registry, so it doesn't start a process each time |
 | `try { ... } finally { ... }` | restores the original lid action on Ctrl-C, on error, and on normal exit |
@@ -103,7 +105,7 @@ No admin needed: the lid action lives in your power plan, which your user can ed
 - **One at a time.** A second instance would read the first one's "Do nothing" as the
   original and restore that, so it refuses to start while another is running.
 - **If both the shell and the watchdog die** (power loss, crash), lid close stays disabled, and
-  so do the sleep and hibernate timers (reset them in Settings > System > Power).
+  so do the sleep button and the sleep and hibernate timers (reset them in Settings > System > Power).
   Check with `powercfg /qh SCHEME_CURRENT SUB_BUTTONS LIDACTION` and fix it with
   `powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setactive SCHEME_CURRENT`
   (1 = Sleep).

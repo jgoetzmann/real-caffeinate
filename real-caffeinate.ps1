@@ -23,13 +23,14 @@ function Invoke-RealCaffeinate {
         return
     }
 
-    # Power-plan settings held at 0 for the run. SetThreadExecutionState alone isn't enough:
+    # Power-plan settings held for the run. SetThreadExecutionState alone isn't enough:
     # lid close ignores it, and vendor power utilities can let an idle sleep through anyway --
     # after which "hibernate after" turns a short nap into a full hibernate.
     $settings = @(
-        @{ Name = 'lid close';       Sub = '4f971e89-eebd-4455-a8de-9e59040e7347'; Set = '5ca83367-6e45-459f-a27b-476b1d01c936' }  # LIDACTION -> Do nothing
-        @{ Name = 'sleep after';     Sub = '238c9fa8-0aad-41ed-83f4-97be242c8f20'; Set = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da' }  # STANDBYIDLE -> Never
-        @{ Name = 'hibernate after'; Sub = '238c9fa8-0aad-41ed-83f4-97be242c8f20'; Set = '9d7815a6-7ee4-497e-8888-515a05f02364' }  # HIBERNATEIDLE -> Never
+        @{ Name = 'lid close';       Sub = '4f971e89-eebd-4455-a8de-9e59040e7347'; Set = '5ca83367-6e45-459f-a27b-476b1d01c936'; Target = 0 }  # LIDACTION -> Do nothing
+        @{ Name = 'sleep button';    Sub = '4f971e89-eebd-4455-a8de-9e59040e7347'; Set = '96996bc0-ad50-47ec-923b-6f41874dd9eb'; Target = 4 }  # SBUTTONACTION -> Turn off the display
+        @{ Name = 'sleep after';     Sub = '238c9fa8-0aad-41ed-83f4-97be242c8f20'; Set = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da'; Target = 0 }  # STANDBYIDLE -> Never
+        @{ Name = 'hibernate after'; Sub = '238c9fa8-0aad-41ed-83f4-97be242c8f20'; Set = '9d7815a6-7ee4-497e-8888-515a05f02364'; Target = 0 }  # HIBERNATEIDLE -> Never
     )
 
     # Lid close is a hidden setting on many laptops, so `powercfg /query` leaves it out
@@ -53,8 +54,8 @@ function Invoke-RealCaffeinate {
     $apply = {
         $ok = $true
         foreach ($s in $held) {
-            powercfg /setacvalueindex $scheme $s.Sub $s.Set 0 | Out-Null; $ok = $ok -and $LASTEXITCODE -eq 0
-            powercfg /setdcvalueindex $scheme $s.Sub $s.Set 0 | Out-Null; $ok = $ok -and $LASTEXITCODE -eq 0
+            powercfg /setacvalueindex $scheme $s.Sub $s.Set $s.Target | Out-Null; $ok = $ok -and $LASTEXITCODE -eq 0
+            powercfg /setdcvalueindex $scheme $s.Sub $s.Set $s.Target | Out-Null; $ok = $ok -and $LASTEXITCODE -eq 0
         }
         powercfg /setactive $scheme | Out-Null
         $ok
@@ -64,7 +65,7 @@ function Invoke-RealCaffeinate {
     $drifted = {
         foreach ($s in $held) {
             $v = Get-ItemProperty $s.Key -ErrorAction SilentlyContinue
-            if (-not $v -or $v.ACSettingIndex -ne 0 -or $v.DCSettingIndex -ne 0) { return $true }
+            if (-not $v -or $v.ACSettingIndex -ne $s.Target -or $v.DCSettingIndex -ne $s.Target) { return $true }
         }
         $false
     }
@@ -85,7 +86,7 @@ function Invoke-RealCaffeinate {
         }
 
         if ($ok -and -not $skipped) {
-            Write-Host "$coffee Sleep fully disabled (lid-close too). Press Ctrl-C to stop."
+            Write-Host "$coffee Sleep fully disabled (lid-close too; the sleep button just turns off the screen). Press Ctrl-C to stop."
         } else {
             Write-Host "$grimace Awake, but couldn't change: $(if ($skipped) { $skipped -join ', ' } else { 'some power-plan settings' }). Press Ctrl-C to stop."
         }
