@@ -5,7 +5,8 @@ clamshell sleep is decided by the power manager, not by the assertions `caffeina
 
 `real-caffeinate` flips the power-manager setting too, so the machine really stays up,
 then puts it back the way it was when you're done. There's a Windows version as well —
-see [Windows](#windows).
+see [Windows](#windows) — and, for a Windows PC nobody will be at for a while,
+[away-mode](#away-mode-windows).
 
 ```zsh
 real-caffeinate           # stay awake until Ctrl-C
@@ -152,6 +153,70 @@ No admin needed: the lid action lives in your power plan, which your user can ed
   Check with `powercfg /qh SCHEME_CURRENT SUB_BUTTONS LIDACTION` and fix it with
   `powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setactive SCHEME_CURRENT`
   (1 = Sleep).
+
+## away-mode (Windows)
+
+`real-caffeinate` lives in one terminal window: close the window, sign out or restart, and the
+run is over. `away-mode` is for a PC nobody will be at, one you reach from another computer
+while you're away. It runs as a startup task under SYSTEM, so it carries on through restarts,
+sign-outs and closed windows until you turn it off.
+
+```powershell
+away-mode on       # one administrator prompt
+away-mode status   # what is held, and whether this PC can be reached remotely (no admin)
+away-mode off      # one administrator prompt; puts everything back
+```
+
+`away-mode on`:
+
+- copies `away-mode.ps1` to `C:\Program Files\AwayMode`, where only administrators can change
+  it, and registers the task `AwayMode keep-awake` to run that copy as SYSTEM. It runs at startup and
+  again every 30 minutes. A second copy exits at once, so the repeat only matters after a crash, and with
+  WakeToRun it doubles as a timer that can wake the PC if it ended up asleep anyway.
+- holds the system awake and holds eight power-plan settings, on mains and on battery:
+  real-caffeinate's four (lid close, sleep button, sleep after, hibernate after) plus the power
+  button (turns off the display), unattended sleep (off), wake timers (on) and Wi-Fi power saving
+  (maximum performance). It checks every 5 s, and if something switches the power plan, it records the new
+  plan's settings before changing them.
+- **holds Windows Update off.** It sets the Windows Update (`wuauserv`) and Update Orchestrator
+  (`UsoSvc`) services to Disabled and stops them, and does it again within 5 s whenever Windows
+  turns them back on, which Windows did, by itself, within minutes. No Windows, driver or
+  Store updates install until `off`, so no update restart takes the PC offline. Defender still
+  gets new definitions every 4 hours from Microsoft's fallback server
+  (`MpCmdRun -SignatureUpdate -MMPC`), because with Windows Update off its usual route reported
+  "no updates needed" when there were. Turn it off when you're back, so security updates install.
+- records the original values in `state.json` and `updates-state.json` next to the copy.
+  `off` puts them back, and it never records "disabled" as an original: if the record is
+  lost, it uses Windows' defaults. If real-caffeinate is running, `on` takes the original values
+  from real-caffeinate's watchdog instead of the ones real-caffeinate is holding.
+
+`away-mode status` prints the task's heartbeat, the eight settings, battery, the update hold and
+Defender's definition date, and a remote-access check for **Tailscale**, **RustDesk** (direct IP
+access on port 21118) and **OpenSSH Server**. away-mode was built around that setup, so if you use
+something else, those lines report problems you can ignore.
+
+### Install
+
+After cloning as in [Windows install](#install-1):
+
+```powershell
+Add-Content $PROFILE 'Set-Alias away-mode $HOME\.real-caffeinate\away-mode.ps1'
+. $PROFILE
+```
+
+From `cmd`, run `away-mode.cmd` from the clone (or put the clone on your `PATH`).
+
+### Caveats
+
+- **Wi-Fi that signs in with your user account can't connect before sign-in.** That's 802.1X
+  networks such as eduroam. After any restart, the PC stays offline until someone signs in at the
+  keyboard. Holding updates off removes the usual cause of a restart; a crash or a power cut
+  longer than the battery lasts is still one. `status` warns about it. Ethernet, or a network
+  with a plain password, doesn't have the problem.
+- **It holds on battery too.** That's the point (a power cut shouldn't take the PC offline), but
+  a battery that runs flat hibernates it anyway. `status` warns when it's on battery.
+- **Not tested yet:** the task starting by itself after a real restart, and the 30-minute
+  timer waking the PC from hibernate.
 
 ## License
 
