@@ -1,11 +1,27 @@
 # real-caffeinate: blocks all sleep (including lid close) until Ctrl-C
+#   -t <seconds>  stop after that long
+#   -p            power-conscious mode: stop by itself after 5 minutes unplugged
 function Invoke-RealCaffeinate {
-    param([Alias('t')][int]$Seconds = 0)
+    param(
+        [Alias('t')][int]$Seconds = 0,
+        [Alias('p')][switch]$PowerConscious
+    )
 
     [Console]::OutputEncoding = [Text.Encoding]::UTF8
     $coffee  = [char]::ConvertFromUtf32(0x2615)
     $sleepy  = [char]::ConvertFromUtf32(0x1F634)
     $grimace = [char]::ConvertFromUtf32(0x1F62C)
+    $plug    = [char]::ConvertFromUtf32(0x1F50C)
+    $battery = [char]::ConvertFromUtf32(0x1F50B)
+
+    # -p: how long it may run unplugged before it stops itself.
+    $UnpluggedLimit = 300
+    if ($PowerConscious) {
+        # Not added to Caff.Power below: a shell that already loaded the old type keeps it.
+        Add-Type -AssemblyName System.Windows.Forms
+    }
+    # 'Unknown' counts as plugged in: only a definite "on battery" stops the run.
+    $unplugged = { [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq 'Offline' }
 
     $sig = '[DllImport("kernel32.dll", SetLastError = true)] public static extern uint SetThreadExecutionState(uint esFlags);'
     $p = if ('Caff.Power' -as [type]) { 'Caff.Power' -as [type] }
@@ -85,10 +101,18 @@ function Invoke-RealCaffeinate {
             $watchdog = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', $enc
         }
 
+        $mode = if ($PowerConscious) { " Power-conscious mode: stops by itself after $($UnpluggedLimit / 60) minutes unplugged." }
         if ($ok -and -not $skipped) {
-            Write-Host "$coffee Sleep fully disabled (lid-close too; the sleep button just turns off the screen). Press Ctrl-C to stop."
+            Write-Host "$coffee Sleep fully disabled (lid-close too; the sleep button just turns off the screen).$mode Press Ctrl-C to stop."
         } else {
-            Write-Host "$grimace Awake, but couldn't change: $(if ($skipped) { $skipped -join ', ' } else { 'some power-plan settings' }). Press Ctrl-C to stop."
+            Write-Host "$grimace Awake, but couldn't change: $(if ($skipped) { $skipped -join ', ' } else { 'some power-plan settings' }).$mode Press Ctrl-C to stop."
+        }
+
+        # A Stopwatch, not the clock: a clock change can't stretch or cut the unplugged time.
+        $offFor = $null
+        if ($PowerConscious -and (& $unplugged)) {
+            $offFor = [Diagnostics.Stopwatch]::StartNew()
+            Write-Host "$plug Not plugged in: stopping at $((Get-Date).AddSeconds($UnpluggedLimit).ToString('HH:mm:ss')) unless it's plugged in by then."
         }
 
         [void]$p::SetThreadExecutionState($KEEP_AWAKE)
@@ -105,6 +129,21 @@ function Invoke-RealCaffeinate {
             if ($held -and (& $drifted)) {
                 [void](& $apply)
                 Write-Host "$grimace $(Get-Date -Format HH:mm:ss) Something changed the power plan - put it back."
+            }
+
+            if ($PowerConscious) {
+                if (& $unplugged) {
+                    if (-not $offFor) {
+                        $offFor = [Diagnostics.Stopwatch]::StartNew()
+                        Write-Host "$plug $(Get-Date -Format HH:mm:ss) Unplugged: stopping at $((Get-Date).AddSeconds($UnpluggedLimit).ToString('HH:mm:ss')) unless it's plugged back in."
+                    } elseif ($offFor.Elapsed.TotalSeconds -ge $UnpluggedLimit) {
+                        Write-Host "$battery $(Get-Date -Format HH:mm:ss) Unplugged for $($UnpluggedLimit / 60) minutes: stopping."
+                        break
+                    }
+                } elseif ($offFor) {
+                    $offFor = $null
+                    Write-Host "$plug $(Get-Date -Format HH:mm:ss) Plugged back in: staying awake."
+                }
             }
         }
     }
